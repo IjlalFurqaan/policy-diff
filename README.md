@@ -81,6 +81,25 @@ deliberately low-confidence, so nothing it produces is ever auto-published.
 `POLICY_DIFF_FAKE_SUMMARIZER=1` (already set in `.env.local`, ignored in production) forces a
 high-confidence result so the publish path can be exercised without a key.
 
+### Optional: LangChain summarizer
+
+`py-summarizer/` is a small FastAPI service that runs the same prompt and schema through LangChain,
+with Anthropic or OpenAI as the model (Anthropic wins if both keys are set). It reads the app's
+`.env.local`.
+
+```bash
+cd py-summarizer
+python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+.venv/bin/uvicorn server:app --port 8100     # or: docker build -t py-summarizer . && docker run -p 8100:8100 py-summarizer
+.venv/bin/pytest                             # contract tests, no LLM calls
+```
+
+Then set `SUMMARIZER_BACKEND=langchain` in `.env.local`. The app checks `/health` before each
+summary; if the service is down or has no key, it behaves as though the backend was never selected.
+If a call fails, it falls back to Claude or the heuristic. A heuristic result after any failed call
+is forced to low confidence, so it is held for review. Replies are validated against the same zod schema
+as the Anthropic path. Only the Next.js server should call the service; keep it off the public internet.
+
 ## Scripts
 
 | Command | What it does |

@@ -1,5 +1,6 @@
 import { hasAnthropicKey, summarizeWithClaude } from "./claude";
 import { summarizeWithHeuristic } from "./heuristic";
+import { isLangChainAvailable, summarizeWithLangChain } from "./langchain";
 import type { SummarizeInput } from "./prompt";
 import type { SummarizerResult } from "./schema";
 
@@ -25,30 +26,59 @@ function fakeSummarize(input: SummarizeInput): SummarizerResult {
   return { ...summarizeWithHeuristic(input), confidence: "high" };
 }
 
+/** True when the env explicitly opts into the Python LangChain backend. */
+function preferLangChain(): boolean {
+  return process.env.SUMMARIZER_BACKEND === "langchain";
+}
+
 /**
- * Claude when a key is configured, the offline classifier otherwise.
+ * Summarize a policy change.
  *
- * A failed API call falls back rather than aborting the crawl: a change with a
- * weak summary held for review is a better outcome than a change nobody
- * noticed. The fallback always lands at low confidence, so nothing it produces
- * is published without a human.
+ * Priority:
+ *   1. Fake summarizer (dev only, for the e2e check).
+ *   2. LangChain Python backend — when SUMMARIZER_BACKEND=langchain and the
+ *      service is reachable with a provider configured.
+ *   3. Claude via the Anthropic SDK — the default production path.
+ *   4. Offline heuristic classifier — when no API key is configured.
+ *
+ * A failed model call (LangChain or Claude) falls through rather than aborting
+ * the crawl: a change with a weak summary held for review is a better outcome
+ * than a change nobody noticed. Once any model call has failed, the heuristic
+ * result is forced to low confidence so nothing it produces is published
+ * without a human. A service that is simply not running is not a failure —
+ * the pipeline behaves exactly as if the backend had not been selected.
  */
 export async function summarizeChange(
   input: SummarizeInput,
 ): Promise<SummarizerResult> {
   if (fakeSummarizerEnabled()) return fakeSummarize(input);
 
-  if (!hasAnthropicKey()) {
-    return summarizeWithHeuristic(input);
+  let modelCallFailed = false;
+
+  if (preferLangChain()) {
+    if (await isLangChainAvailable()) {
+      try {
+        return await summarizeWithLangChain(input);
+      } catch (error) {
+        console.error("[summarizer] LangChain call failed, falling back:", error);
+        modelCallFailed = true;
+      }
+    } else {
+      console.warn("[summarizer] LangChain backend not reachable, falling back");
+    }
   }
 
-  try {
-    return await summarizeWithClaude(input);
-  } catch (error) {
-    console.error("[summarizer] Claude call failed, falling back:", error);
-    const fallback = summarizeWithHeuristic(input);
-    return { ...fallback, confidence: "low" };
+  if (hasAnthropicKey()) {
+    try {
+      return await summarizeWithClaude(input);
+    } catch (error) {
+      console.error("[summarizer] Claude call failed, falling back:", error);
+      modelCallFailed = true;
+    }
   }
+
+  const fallback = summarizeWithHeuristic(input);
+  return modelCallFailed ? { ...fallback, confidence: "low" } : fallback;
 }
 
 /** Low-confidence summaries are held for a human instead of published. */

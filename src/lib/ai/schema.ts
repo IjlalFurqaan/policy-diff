@@ -43,8 +43,17 @@ export const changeSummarySchema = z.object({
 
 export type ChangeSummary = z.infer<typeof changeSummarySchema>;
 
+export const SUMMARIZER_PROVIDERS = [
+  "claude",
+  "heuristic",
+  "langchain-anthropic",
+  "langchain-openai",
+] as const;
+
+export type SummarizerProvider = (typeof SUMMARIZER_PROVIDERS)[number];
+
 export interface SummarizerResult extends ChangeSummary {
-  /** Which implementation produced this — `claude` or the offline fallback. */
-  provider: "claude" | "heuristic";
+  /** Which implementation produced this — `claude`, the LangChain backend, or the offline fallback. */
+  provider: SummarizerProvider;
   model?: string;
 }
